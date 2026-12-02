@@ -481,7 +481,7 @@ function finishRoutine() {
   const totalPlanned = state.taskResults.reduce((s, r) => s + r.planned, 0);
 
   // Save stats
-  saveHistory({ date: new Date().toISOString().slice(0, 10), targetTime: state.targetTime, tasks: state.taskResults, totalPlanned, totalActual, onTime });
+  saveHistory({ date: localDateKey(new Date(now)), targetTime: state.targetTime, tasks: state.taskResults, totalPlanned, totalActual, onTime });
 
   // Update completion screen
   $('#result-emoji').textContent = onTime ? '🎉' : '💪';
@@ -568,6 +568,31 @@ function speak(text) {
 }
 
 // ===== History / Stats =====
+function localDateKey(date) {
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function getSuccessStreak(history) {
+  const outcomes = new Map();
+  for (const entry of history) {
+    outcomes.set(entry.date, entry.onTime);
+  }
+
+  // Use a UTC date to step through calendar labels independently of DST.
+  const today = localDateKey(new Date());
+  const day = new Date(today);
+  if (!outcomes.has(today)) day.setUTCDate(day.getUTCDate() - 1);
+
+  let streak = 0;
+  while (outcomes.get(day.toISOString().slice(0, 10))) {
+    streak++;
+    day.setUTCDate(day.getUTCDate() - 1);
+  }
+  return streak;
+}
+
 function getHistory() {
   try {
     return JSON.parse(localStorage.getItem('asa_history') || '[]');
@@ -599,11 +624,7 @@ function renderStats() {
   }
 
   // === Streak ===
-  let streak = 0;
-  for (let i = hist.length - 1; i >= 0; i--) {
-    if (hist[i].onTime) streak++;
-    else break;
-  }
+  const streak = getSuccessStreak(hist);
   streakArea.innerHTML = streak > 0
     ? `🔥 <span class="streak-number">${streak}</span> 日連続成功！`
     : 'まだ連続成功はないよ';
