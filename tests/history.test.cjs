@@ -81,3 +81,19 @@ test('the spring DST change does not break consecutive calendar days', () => {
   const history = [record('2026-03-07'), record('2026-03-08'), record('2026-03-09')];
   assert.match(streakDisplay(new Date(2026, 2, 9, 0, 30), history), />3<\/span>/);
 });
+
+test('another success today preserves the streak at the history limit', () => {
+  const context = loadApp(new Date(2026, 11, 2, 8));
+  context.entries = Array.from({ length: 30 }, (_, index) => {
+    const date = new Date(Date.UTC(2026, 10, 3 + index)).toISOString().slice(0, 10);
+    return record(date);
+  });
+  const display = () => vm.runInContext("renderStats(); $('#streak-display').innerHTML", context);
+
+  vm.runInContext('entries.forEach(saveHistory)', context);
+  assert.match(display(), />30<\/span>/);
+
+  vm.runInContext('saveHistory(entries.at(-1))', context);
+  assert.equal(vm.runInContext('getHistory().length', context), 30);
+  assert.match(display(), />30<\/span>/);
+});

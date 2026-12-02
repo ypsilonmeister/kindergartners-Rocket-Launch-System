@@ -574,8 +574,15 @@ function localDateKey(date) {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
+function getArchivedOutcomes() {
+  try {
+    return new Map(JSON.parse(localStorage.getItem('asa_daily_outcomes') || '[]'));
+  } catch { return new Map(); }
+}
+
 function getSuccessStreak(history) {
-  const outcomes = new Map();
+  const outcomes = getArchivedOutcomes();
+  // Retained attempts are newer than archived attempts for the same date.
   for (const entry of history) {
     outcomes.set(entry.date, entry.onTime);
   }
@@ -602,8 +609,14 @@ function getHistory() {
 function saveHistory(entry) {
   const hist = getHistory();
   hist.push(entry);
-  // Keep last 30 entries
-  while (hist.length > 30) hist.shift();
+  if (hist.length > 30) {
+    const outcomes = getArchivedOutcomes();
+    for (const { date, onTime } of hist.splice(0, hist.length - 30)) {
+      outcomes.set(date, onTime);
+    }
+    // Archive before dropping details so an interrupted save can be retried.
+    localStorage.setItem('asa_daily_outcomes', JSON.stringify([...outcomes]));
+  }
   localStorage.setItem('asa_history', JSON.stringify(hist));
 }
 
