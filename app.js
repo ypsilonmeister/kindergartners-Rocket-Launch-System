@@ -30,6 +30,7 @@ const state = {
   tasks: TASKS.map(t => ({ ...t, minutes: t.defaultMin })),
   targetTime: '07:30',
   currentTaskIdx: 0,
+  deadlineMs: null,
   startTimestamp: null,     // Date when routine started
   taskStartTimestamp: null, // Date when current task started
   taskResults: [],          // { id, planned, actual }
@@ -225,6 +226,7 @@ function bindEvents() {
 
   // Target time change
   $('#target-time').addEventListener('change', (e) => {
+    if (!e.target.validity.valid) return;
     state.targetTime = e.target.value;
     saveSettings();
   });
@@ -278,12 +280,25 @@ function addNewTask() {
 
 // ===== Start routine =====
 function startRoutine() {
+  const targetInput = $('#target-time');
+  if (!targetInput.reportValidity()) return;
+  state.targetTime = targetInput.value;
   saveSettings();
   state.currentTaskIdx = 0;
   state.taskResults = [];
   state.spokenFlags = {};
   state.startTimestamp = Date.now();
-  state.taskStartTimestamp = Date.now();
+  state.taskStartTimestamp = state.startTimestamp;
+
+  const [hh, mm] = state.targetTime.split(':').map(Number);
+  const deadline = new Date(state.startTimestamp);
+  deadline.setHours(hh, mm, 0, 0);
+  // A time already passed at start means the next local calendar day.
+  if (deadline.getTime() < state.startTimestamp) {
+    deadline.setDate(deadline.getDate() + 1);
+    deadline.setHours(hh, mm, 0, 0);
+  }
+  state.deadlineMs = deadline.getTime();
 
   renderTaskProgress();
   updateCurrentTaskDisplay();
@@ -336,21 +351,12 @@ function updateCurrentTaskDisplay() {
 function updateTimerDisplay() {
   const now = Date.now();
 
-  // Calculate departure deadline
-  const [hh, mm] = state.targetTime.split(':').map(Number);
-  const today = new Date();
-  today.setHours(hh, mm, 0, 0);
-  let deadlineMs = today.getTime();
-  // If deadline already passed (e.g. testing at night), push to next day
-  if (deadlineMs < state.startTimestamp) deadlineMs += 24 * 3600 * 1000;
-
-  const totalPlannedMs = state.tasks.reduce((s, t) => s + t.minutes * 60000, 0);
-  const remainingMs = deadlineMs - now;
+  const remainingMs = state.deadlineMs - now;
   const remainingSec = Math.floor(remainingMs / 1000);
 
   // Progress (1 = full, 0 = time's up)
-  const totalAvailMs = deadlineMs - state.startTimestamp;
-  const progress = Math.max(0, Math.min(1, remainingMs / totalAvailMs));
+  const totalAvailMs = state.deadlineMs - state.startTimestamp;
+  const progress = totalAvailMs > 0 ? Math.max(0, Math.min(1, remainingMs / totalAvailMs)) : 0;
 
   // Update SVG circle
   const offset = TIMER_C * (1 - progress);
@@ -453,7 +459,7 @@ function completeCurrentTask() {
 
   if (state.currentTaskIdx >= state.tasks.length) {
     // All done!
-    finishRoutine();
+    finishRoutine(now);
   } else {
     // Next task
     state.taskStartTimestamp = Date.now();
@@ -465,18 +471,11 @@ function completeCurrentTask() {
 }
 
 // ===== Finish routine =====
-function finishRoutine() {
+function finishRoutine(now) {
   clearInterval(state.timerInterval);
   state.timerInterval = null;
 
-  const now = Date.now();
-  const [hh, mm] = state.targetTime.split(':').map(Number);
-  const today = new Date();
-  today.setHours(hh, mm, 0, 0);
-  let deadlineMs = today.getTime();
-  if (deadlineMs < state.startTimestamp) deadlineMs += 24 * 3600 * 1000;
-
-  const onTime = now <= deadlineMs;
+  const onTime = now <= state.deadlineMs;
   const totalActual = state.taskResults.reduce((s, r) => s + r.actual, 0);
   const totalPlanned = state.taskResults.reduce((s, r) => s + r.planned, 0);
 
@@ -530,6 +529,7 @@ function renderResultSummary(totalPlanned, totalActual) {
 function resetRoutine() {
   clearInterval(state.timerInterval);
   state.timerInterval = null;
+  state.deadlineMs = null;
   state.currentTaskIdx = 0;
   state.taskResults = [];
   state.spokenFlags = {};
