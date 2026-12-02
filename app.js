@@ -30,6 +30,7 @@ const state = {
   tasks: TASKS.map(t => ({ ...t, minutes: t.defaultMin })),
   targetTime: '07:30',
   currentTaskIdx: 0,
+  deadlineMs: null,
   startTimestamp: null,     // Date when routine started
   taskStartTimestamp: null, // Date when current task started
   taskResults: [],          // { id, planned, actual }
@@ -225,6 +226,7 @@ function bindEvents() {
 
   // Target time change
   $('#target-time').addEventListener('change', (e) => {
+    if (!e.target.validity.valid) return;
     state.targetTime = e.target.value;
     saveSettings();
   });
@@ -278,12 +280,25 @@ function addNewTask() {
 
 // ===== Start routine =====
 function startRoutine() {
+  const targetInput = $('#target-time');
+  if (!targetInput.reportValidity()) return;
+  state.targetTime = targetInput.value;
   saveSettings();
   state.currentTaskIdx = 0;
   state.taskResults = [];
   state.spokenFlags = {};
   state.startTimestamp = Date.now();
-  state.taskStartTimestamp = Date.now();
+  state.taskStartTimestamp = state.startTimestamp;
+
+  const [hh, mm] = state.targetTime.split(':').map(Number);
+  const deadline = new Date(state.startTimestamp);
+  deadline.setHours(hh, mm, 0, 0);
+  // A time already passed at start means the next local calendar day.
+  if (deadline.getTime() < state.startTimestamp) {
+    deadline.setDate(deadline.getDate() + 1);
+    deadline.setHours(hh, mm, 0, 0);
+  }
+  state.deadlineMs = deadline.getTime();
 
   renderTaskProgress();
   updateCurrentTaskDisplay();
@@ -336,21 +351,12 @@ function updateCurrentTaskDisplay() {
 function updateTimerDisplay() {
   const now = Date.now();
 
-  // Calculate departure deadline
-  const [hh, mm] = state.targetTime.split(':').map(Number);
-  const today = new Date();
-  today.setHours(hh, mm, 0, 0);
-  let deadlineMs = today.getTime();
-  // If deadline already passed (e.g. testing at night), push to next day
-  if (deadlineMs < state.startTimestamp) deadlineMs += 24 * 3600 * 1000;
-
-  const totalPlannedMs = state.tasks.reduce((s, t) => s + t.minutes * 60000, 0);
-  const remainingMs = deadlineMs - now;
+  const remainingMs = state.deadlineMs - now;
   const remainingSec = Math.floor(remainingMs / 1000);
 
   // Progress (1 = full, 0 = time's up)
-  const totalAvailMs = deadlineMs - state.startTimestamp;
-  const progress = Math.max(0, Math.min(1, remainingMs / totalAvailMs));
+  const totalAvailMs = state.deadlineMs - state.startTimestamp;
+  const progress = totalAvailMs > 0 ? Math.max(0, Math.min(1, remainingMs / totalAvailMs)) : 0;
 
   // Update SVG circle
   const offset = TIMER_C * (1 - progress);
@@ -453,7 +459,7 @@ function completeCurrentTask() {
 
   if (state.currentTaskIdx >= state.tasks.length) {
     // All done!
-    finishRoutine();
+    finishRoutine(now);
   } else {
     // Next task
     state.taskStartTimestamp = Date.now();
@@ -465,23 +471,16 @@ function completeCurrentTask() {
 }
 
 // ===== Finish routine =====
-function finishRoutine() {
+function finishRoutine(now) {
   clearInterval(state.timerInterval);
   state.timerInterval = null;
 
-  const now = Date.now();
-  const [hh, mm] = state.targetTime.split(':').map(Number);
-  const today = new Date();
-  today.setHours(hh, mm, 0, 0);
-  let deadlineMs = today.getTime();
-  if (deadlineMs < state.startTimestamp) deadlineMs += 24 * 3600 * 1000;
-
-  const onTime = now <= deadlineMs;
+  const onTime = now <= state.deadlineMs;
   const totalActual = state.taskResults.reduce((s, r) => s + r.actual, 0);
   const totalPlanned = state.taskResults.reduce((s, r) => s + r.planned, 0);
 
   // Save stats
-  saveHistory({ date: new Date().toISOString().slice(0, 10), targetTime: state.targetTime, tasks: state.taskResults, totalPlanned, totalActual, onTime });
+  saveHistory({ date: localDateKey(new Date(now)), targetTime: state.targetTime, tasks: state.taskResults, totalPlanned, totalActual, onTime });
 
   // Update completion screen
   $('#result-emoji').textContent = onTime ? '🎉' : '💪';
@@ -530,6 +529,7 @@ function renderResultSummary(totalPlanned, totalActual) {
 function resetRoutine() {
   clearInterval(state.timerInterval);
   state.timerInterval = null;
+  state.deadlineMs = null;
   state.currentTaskIdx = 0;
   state.taskResults = [];
   state.spokenFlags = {};
@@ -568,6 +568,38 @@ function speak(text) {
 }
 
 // ===== History / Stats =====
+function localDateKey(date) {
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function getArchivedOutcomes() {
+  try {
+    return new Map(JSON.parse(localStorage.getItem('asa_daily_outcomes') || '[]'));
+  } catch { return new Map(); }
+}
+
+function getSuccessStreak(history) {
+  const outcomes = getArchivedOutcomes();
+  // Retained attempts are newer than archived attempts for the same date.
+  for (const entry of history) {
+    outcomes.set(entry.date, entry.onTime);
+  }
+
+  // Use a UTC date to step through calendar labels independently of DST.
+  const today = localDateKey(new Date());
+  const day = new Date(today);
+  if (!outcomes.has(today)) day.setUTCDate(day.getUTCDate() - 1);
+
+  let streak = 0;
+  while (outcomes.get(day.toISOString().slice(0, 10))) {
+    streak++;
+    day.setUTCDate(day.getUTCDate() - 1);
+  }
+  return streak;
+}
+
 function getHistory() {
   try {
     return JSON.parse(localStorage.getItem('asa_history') || '[]');
@@ -577,8 +609,14 @@ function getHistory() {
 function saveHistory(entry) {
   const hist = getHistory();
   hist.push(entry);
-  // Keep last 30 entries
-  while (hist.length > 30) hist.shift();
+  if (hist.length > 30) {
+    const outcomes = getArchivedOutcomes();
+    for (const { date, onTime } of hist.splice(0, hist.length - 30)) {
+      outcomes.set(date, onTime);
+    }
+    // Archive before dropping details so an interrupted save can be retried.
+    localStorage.setItem('asa_daily_outcomes', JSON.stringify([...outcomes]));
+  }
   localStorage.setItem('asa_history', JSON.stringify(hist));
 }
 
@@ -599,11 +637,7 @@ function renderStats() {
   }
 
   // === Streak ===
-  let streak = 0;
-  for (let i = hist.length - 1; i >= 0; i--) {
-    if (hist[i].onTime) streak++;
-    else break;
-  }
+  const streak = getSuccessStreak(hist);
   streakArea.innerHTML = streak > 0
     ? `🔥 <span class="streak-number">${streak}</span> 日連続成功！`
     : 'まだ連続成功はないよ';

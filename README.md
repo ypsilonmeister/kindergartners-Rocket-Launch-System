@@ -36,3 +36,6 @@ npm install --prefix "$pwa_test_deps" playwright@1.65.1
 "$pwa_test_deps/node_modules/.bin/playwright" install chromium
 NODE_PATH="$pwa_test_deps/node_modules" node --test
 ```
+## テスト
+
+Node.js 18 以降で `node --test` を実行してください。
