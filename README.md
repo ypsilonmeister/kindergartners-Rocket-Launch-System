@@ -24,6 +24,18 @@ style.css   — スタイル（2テーマ含む）
 app.js      — ロジック（タイマー、音声、統計）
 ```
 
+## PWA の更新と検証
+
+プリキャッシュ対象を変更したリリースでは、同じコミットで `sw.js` のキャッシュ番号を上げます。ブラウザが新版を取得した後、アプリを開いているタブや PWA ウィンドウをすべて閉じ、開き直すと新版に切り替わります。
+
+更新の回帰テストには、4 月版を含む Git 履歴、Node.js、Playwright の Chromium を使います。リポジトリ直下で実行します。
+
+```sh
+pwa_test_deps="$(mktemp -d)"
+npm install --prefix "$pwa_test_deps" playwright@1.65.1
+"$pwa_test_deps/node_modules/.bin/playwright" install chromium
+NODE_PATH="$pwa_test_deps/node_modules" node --test
+```
 ## テスト
 
 Node.js 18 以降で `node --test` を実行してください。
