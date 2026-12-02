@@ -1,4 +1,6 @@
-const CACHE_NAME = 'shitaku-timer-v1';
+const CACHE_PREFIX = 'shitaku-timer-v';
+// Bump this version whenever a precached asset changes.
+const CACHE_NAME = `${CACHE_PREFIX}2`;
 const ASSETS = [
   './',
   './index.html',
@@ -11,12 +13,27 @@ const ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.addAll(ASSETS.map((asset) => new Request(asset, { cache: 'reload' })))
+    )
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((names) => Promise.all(
+      names
+        .filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME)
+        .map((name) => caches.delete(name))
+    ))
   );
 });
 
 self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
+
   event.respondWith(
-    caches.match(event.request).then((response) => response || fetch(event.request))
+    caches.match(request, { cacheName: CACHE_NAME }).then((response) => response || fetch(request))
   );
 });
