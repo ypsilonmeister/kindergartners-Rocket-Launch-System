@@ -12,18 +12,76 @@ const TASKS = [
 ];
 
 // ===== Voice messages =====
+// Each scene has several variants; pickVoice() chooses one at random,
+// avoiding an immediate repeat of the previous variant for that scene.
 const VOICE = {
-  taskStart: (t) => `${t.name}の時間だよ！がんばろう！`,
-  timeWarning5: '全体の残り時間、あと5分！',
-  timeWarning3: 'あと3分！もうすこしだよ！',
-  timeWarning1: 'あと1分！急いで！',
-  taskDoneFast: 'すごい！早くできたね！',
-  taskDoneOk: 'よくできたね！次もがんばろう！',
-  taskDoneSlow: '終わったね！次はもうすこし早くやってみよう！',
-  allDoneOnTime: 'やったー！全部時間どおりにできたよ！すごいね！',
-  allDoneLate: 'おつかれさま！次はもうすこし早くできるよ！がんばろうね！',
-  overtime: '時間を過ぎちゃったけど、おちついて終わらせよう！',
+  taskStart: [
+    '{name}の時間だよ！がんばろう！',
+    'つぎは{name}。レッツゴー！',
+    '{name}のミッション、スタート！',
+    'さあ、{name}の時間だよ',
+    '{name}、はじめようか',
+  ],
+  timeWarning5: [
+    '全体の残り時間、あと5分！',
+    'あと5分でリフトオフ。準備はすすんでる？',
+    '残り5分。ラストスパートの時間だよ',
+  ],
+  timeWarning3: [
+    'あと3分！もうすこしだよ！',
+    '残り3分。カウントダウンに入ったよ',
+    'あと3分、急ぎ足でいこう',
+  ],
+  timeWarning1: [
+    'あと1分！急いで！',
+    '残り1分、カウントダウン開始！',
+    'あと1分だよ、ダッシュ！',
+  ],
+  taskDoneFast: [
+    'すごい！早くできたね！',
+    'ミッションクリア、最速記録かも！',
+    '完璧なペース！その調子',
+  ],
+  taskDoneOk: [
+    'よくできたね！次もがんばろう！',
+    'クリア！次のミッションへ進もう',
+    '時間どおり。いい感じだね',
+  ],
+  taskDoneSlow: [
+    '終わったね！次はもうすこし早くやってみよう！',
+    'クリアはクリア。次はもっと速くいけるよ',
+    '時間はかかったけど、ちゃんと終わらせたね',
+  ],
+  allDoneOnTime: [
+    'やったー！全部時間どおりにできたよ！すごいね！',
+    '全ミッション完了。リフトオフ成功！',
+    '全部できた！すごい朝だね',
+  ],
+  allDoneLate: [
+    'おつかれさま！次はもうすこし早くできるよ！がんばろうね！',
+    'おつかれさま！全部終わらせたのが大事だよ',
+    '最後までやり切ったね。それが一番えらい',
+  ],
+  overtime: [
+    '時間を過ぎちゃったけど、おちついて終わらせよう！',
+    '大丈夫、まずは今のを終わらせよう',
+    '予定より押してるけど、焦らなくて平気。一個ずついこう',
+  ],
 };
+
+const lastVoiceIdx = {};
+function pickVoice(key, task) {
+  const variants = VOICE[key];
+  let idx = 0;
+  if (variants.length > 1) {
+    do {
+      idx = Math.floor(Math.random() * variants.length);
+    } while (idx === lastVoiceIdx[key]);
+  }
+  lastVoiceIdx[key] = idx;
+  const text = variants[idx];
+  return task ? text.replaceAll('{name}', task.name) : text;
+}
 
 // ===== State =====
 const state = {
@@ -310,7 +368,7 @@ function startRoutine() {
   updateTimerDisplay();
 
   // Announce first task
-  speak(VOICE.taskStart(state.tasks[0]));
+  speak(pickVoice('taskStart', state.tasks[0]));
 }
 
 // ===== Render progress dots =====
@@ -406,19 +464,19 @@ function updateTimerGradient(c1, c2) {
 function checkVoiceWarnings(remainingSec) {
   if (remainingSec === 300 && !state.spokenFlags.w5) {
     state.spokenFlags.w5 = true;
-    speak(VOICE.timeWarning5);
+    speak(pickVoice('timeWarning5'));
   }
   if (remainingSec === 180 && !state.spokenFlags.w3) {
     state.spokenFlags.w3 = true;
-    speak(VOICE.timeWarning3);
+    speak(pickVoice('timeWarning3'));
   }
   if (remainingSec === 60 && !state.spokenFlags.w1) {
     state.spokenFlags.w1 = true;
-    speak(VOICE.timeWarning1);
+    speak(pickVoice('timeWarning1'));
   }
   if (remainingSec === 0 && !state.spokenFlags.ot) {
     state.spokenFlags.ot = true;
-    speak(VOICE.overtime);
+    speak(pickVoice('overtime'));
   }
 }
 
@@ -439,9 +497,9 @@ function completeCurrentTask() {
 
   // Voice feedback
   const ratio = actualSec / plannedSec;
-  if (ratio <= 0.8) speak(VOICE.taskDoneFast);
-  else if (ratio <= 1.1) speak(VOICE.taskDoneOk);
-  else speak(VOICE.taskDoneSlow);
+  if (ratio <= 0.8) speak(pickVoice('taskDoneFast'));
+  else if (ratio <= 1.1) speak(pickVoice('taskDoneOk'));
+  else speak(pickVoice('taskDoneSlow'));
 
   // Star burst effect
   createStarBurst();
@@ -466,7 +524,7 @@ function completeCurrentTask() {
     const nextDot = $(`#dot-${state.currentTaskIdx}`);
     if (nextDot) nextDot.classList.add('current');
     updateCurrentTaskDisplay();
-    speak(VOICE.taskStart(state.tasks[state.currentTaskIdx]));
+    speak(pickVoice('taskStart', state.tasks[state.currentTaskIdx]));
   }
 }
 
@@ -498,7 +556,7 @@ function finishRoutine(now) {
   if (onTime) createConfetti();
 
   // Voice
-  speak(onTime ? VOICE.allDoneOnTime : VOICE.allDoneLate);
+  speak(pickVoice(onTime ? 'allDoneOnTime' : 'allDoneLate'));
 }
 
 function renderResultSummary(totalPlanned, totalActual) {

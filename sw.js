@@ -1,6 +1,6 @@
 const CACHE_PREFIX = 'shitaku-timer-v';
 // Bump this version whenever a precached asset changes.
-const CACHE_NAME = `${CACHE_PREFIX}2`;
+const CACHE_NAME = `${CACHE_PREFIX}3`;
 const ASSETS = [
   './',
   './index.html',

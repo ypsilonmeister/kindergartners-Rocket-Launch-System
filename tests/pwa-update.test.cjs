@@ -70,7 +70,7 @@ test('the April PWA updates offline assets and retains saved data', { timeout: 3
     timeout: 5000,
   });
   assert.deepEqual((await page.evaluate(() => caches.keys())).sort(), [
-    'other-app-v1', 'shitaku-timer-v1', 'shitaku-timer-v2',
+    'other-app-v1', 'shitaku-timer-v1', 'shitaku-timer-v3',
   ]);
   await page.reload({ waitUntil: 'domcontentloaded' });
   assert.equal(await page.locator('#add-task-btn').count(), 0);
@@ -99,5 +99,5 @@ test('the April PWA updates offline assets and retains saved data', { timeout: 3
     assert.equal(await updated.locator('.streak-number').textContent(), '1');
     assert.deepEqual(await updated.evaluate(() => ({ ...localStorage })), data);
   }
-  assert.deepEqual((await updated.evaluate(() => caches.keys())).sort(), ['other-app-v1', 'shitaku-timer-v2']);
+  assert.deepEqual((await updated.evaluate(() => caches.keys())).sort(), ['other-app-v1', 'shitaku-timer-v3']);
 });
