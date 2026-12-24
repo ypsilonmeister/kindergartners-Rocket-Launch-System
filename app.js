@@ -1,6 +1,8 @@
 /* ============================================================
    あさのしたく タイマー — app.js
-   Pure JS, no libraries. Uses Web Speech API for voice.
+   Pure JS, no libraries. Voice announcements use pre-generated
+   Gemini TTS clips (Aoede, in audio/); texts without a clip fall
+   back to the Web Speech API.
    ============================================================ */
 
 // ===== Task definitions =====
@@ -80,7 +82,37 @@ function pickVoice(key, task) {
   }
   lastVoiceIdx[key] = idx;
   const text = variants[idx];
-  return task ? text.replaceAll('{name}', task.name) : text;
+  const resolved = task ? text.replaceAll('{name}', task.name) : text;
+  return { text: resolved, clip: clipPathFor(key, idx, task) };
+}
+
+// ===== Pre-generated voice clips (Gemini TTS, Aoede) =====
+// One MP3 per variant in audio/ (see audio/manifest.tsv). A clip is
+// used only when it says exactly the text that would be spoken:
+// task-start clips exist for the four built-in tasks under their
+// default names, so a renamed or user-added task falls back to the
+// Web Speech API instead of announcing the wrong name.
+const CLIP_BASENAMES = {
+  timeWarning5: 'time-warning-5',
+  timeWarning3: 'time-warning-3',
+  timeWarning1: 'time-warning-1',
+  taskDoneFast: 'task-done-fast',
+  taskDoneOk: 'task-done-ok',
+  taskDoneSlow: 'task-done-slow',
+  allDoneOnTime: 'all-done-on-time',
+  allDoneLate: 'all-done-late',
+  overtime: 'overtime',
+};
+
+function clipPathFor(key, idx, task) {
+  if (key === 'taskStart') {
+    if (!task) return null;
+    const builtin = TASKS.find(t => t.id === task.id);
+    if (!builtin || builtin.name !== task.name) return null;
+    return `audio/task-start-${task.id}-${idx + 1}.mp3`;
+  }
+  const base = CLIP_BASENAMES[key];
+  return base ? `audio/${base}-${idx + 1}.mp3` : null;
 }
 
 // ===== State =====
@@ -598,10 +630,12 @@ function resetRoutine() {
   }
 }
 
-// ===== Voice (Web Speech API) =====
+// ===== Voice (pre-generated clips, Web Speech API fallback) =====
 let jaVoice = null;
+let currentAudio = null;
 
 function initVoice() {
+  if (!('speechSynthesis' in window)) return;
   const loadVoices = () => {
     const voices = speechSynthesis.getVoices();
     jaVoice = voices.find(v => v.lang.startsWith('ja')) || null;
@@ -610,12 +644,44 @@ function initVoice() {
   speechSynthesis.addEventListener('voiceschanged', loadVoices);
 }
 
-function speak(text) {
-  if (!state.voiceEnabled) return;
-  if (!('speechSynthesis' in window)) return;
+function stopVoice() {
+  if (currentAudio) {
+    currentAudio.pause();
+    currentAudio = null;
+  }
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+}
 
-  // Cancel any ongoing speech
-  speechSynthesis.cancel();
+// Accepts the { text, clip } object from pickVoice() (a plain string
+// is treated as text-only). Plays the pre-generated clip when there
+// is one; any clip failure falls back to synthesized speech so an
+// announcement is never lost.
+function speak(voice) {
+  if (!state.voiceEnabled) return;
+  const { text, clip } = typeof voice === 'string' ? { text: voice, clip: null } : voice;
+
+  stopVoice();
+
+  if (clip && typeof Audio !== 'undefined') {
+    const audio = new Audio(clip);
+    currentAudio = audio;
+    let fellBack = false;
+    const fallback = () => {
+      if (fellBack) return;
+      fellBack = true;
+      if (currentAudio === audio) currentAudio = null;
+      speakText(text);
+    };
+    audio.addEventListener('error', fallback);
+    const played = audio.play();
+    if (played && typeof played.catch === 'function') played.catch(fallback);
+    return;
+  }
+  speakText(text);
+}
+
+function speakText(text) {
+  if (!text || !('speechSynthesis' in window)) return;
 
   const utter = new SpeechSynthesisUtterance(text);
   utter.lang = 'ja-JP';
