@@ -128,6 +128,7 @@ const state = {
   voiceEnabled: true,
   spokenFlags: {},          // track which warnings were spoken
   theme: 'cute',            // 'cute' or 'space'
+  routineId: null, revision: 0, routineStatus: null, finishedAt: null, persisted: false,
 };
 
 // ===== DOM cache =====
@@ -147,6 +148,7 @@ function init() {
   bindEvents();
   $('#timer-progress-circle').setAttribute('stroke-dasharray', TIMER_C);
   $('#timer-progress-circle').setAttribute('stroke-dashoffset', '0');
+  inspectRecovery();
 }
 
 // ===== Settings persistence =====
@@ -182,10 +184,9 @@ function loadSettings() {
 }
 
 function saveSettings() {
-  localStorage.setItem('asa_settings_v2', JSON.stringify({
-    targetTime: state.targetTime,
-    tasks: state.tasks,
-  }));
+  try { localStorage.setItem('asa_settings_v2', JSON.stringify({
+    targetTime: state.targetTime, tasks: state.tasks,
+  })); } catch { storageNotice('設定や途中の記録を保存できません。この画面では使えます。'); }
 }
 
 // ===== Render task settings on setup screen =====
@@ -206,8 +207,8 @@ function renderTaskSettings() {
         <button class="ts-reorder-btn ts-up" data-idx="${i}" ${isFirst ? 'disabled' : ''} aria-label="上へ">▲</button>
         <button class="ts-reorder-btn ts-down" data-idx="${i}" ${isLast ? 'disabled' : ''} aria-label="下へ">▼</button>
       </div>
-      <input type="text" class="ts-emoji-input" value="${task.emoji}" data-idx="${i}" maxlength="2" title="絵文字">
-      <input type="text" class="ts-name-input" value="${task.name}" data-idx="${i}" placeholder="したくの名前">
+      <input type="text" class="ts-emoji-input" value="${escapeHtml(task.emoji)}" data-idx="${i}" maxlength="2" title="絵文字">
+      <input type="text" class="ts-name-input" value="${escapeHtml(task.name)}" data-idx="${i}" placeholder="したくの名前">
       <div class="ts-controls">
         <button class="ts-btn ts-min-btn" data-idx="${i}" data-dir="-1" aria-label="へらす">−</button>
         <span class="ts-minutes" id="ts-min-${i}">${task.minutes}分</span>
@@ -331,10 +332,10 @@ function bindEvents() {
   $('#stats-btn').addEventListener('click', () => { renderStats(); showScreen('stats-screen'); });
 
   // Back button (stats)
-  $('#back-btn').addEventListener('click', () => showScreen('setup-screen'));
+  $('#back-btn').addEventListener('click', () => returnToSetup());
 
   // Retry button
-  $('#retry-btn').addEventListener('click', () => { resetRoutine(); showScreen('setup-screen'); });
+  $('#retry-btn').addEventListener('click', () => returnToSetup());
 
   // Go stats from complete
   $('#go-stats-btn').addEventListener('click', () => { renderStats(); showScreen('stats-screen'); });
@@ -343,11 +344,251 @@ function bindEvents() {
   $('#sound-toggle').addEventListener('click', () => {
     state.voiceEnabled = !state.voiceEnabled;
     $('#sound-toggle').textContent = state.voiceEnabled ? '🔊' : '🔇';
+    if (!state.voiceEnabled) { try { stopVoice(); } catch {} }
+    if (state.routineStatus === 'running') persistRoutine();
+  });
+
+  $('#resume-btn').addEventListener('click', resumeSavedRoutine);
+  $('#discard-resume-btn').addEventListener('click', discardSavedRoutine);
+  $('#cancel-routine-btn').addEventListener('click', cancelRoutine);
+  if (typeof window !== 'undefined') window.addEventListener('storage', e => {
+    if (e.key !== ACTIVE_ROUTINE_KEY && e.key !== null) return;
+    if (state.routineStatus === 'running' && state.persisted) canContinueRoutine();
+    else if (state.routineStatus === null) inspectRecovery();
   });
 
   // Theme toggle
   $('#theme-btn-cute').addEventListener('click', () => setTheme('cute'));
   $('#theme-btn-space').addEventListener('click', () => setTheme('space'));
+}
+
+// ===== Restart-safe routine persistence =====
+// One durable snapshot, written at each state transition, never on every timer tick.
+// Wall-clock timestamps preserve the original departure deadline through reloads,
+// background suspension and midnight. There is no automatic task completion.
+const ACTIVE_ROUTINE_KEY = 'asa_active_routine_v1';
+let recovery = null;
+const warningKeys = ['w5','w3','w1','ot'];
+const stamp = value => Number.isSafeInteger(value) && value >= 0 && value < 8640000000000000;
+const timeValue = value => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+const plainText = value => typeof value === 'string' && value.length > 0 && value.length <= 256;
+function escapeHtml(value) {
+  return String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+}
+
+function validateRoutine(x) {
+  if (!x || x.version !== 1 || !plainText(x.id) || !Number.isSafeInteger(x.revision) || x.revision < 1 ||
+      !['running','completed'].includes(x.status) || !timeValue(x.targetTime) ||
+      !stamp(x.startTimestamp) || !stamp(x.taskStartTimestamp) || !stamp(x.deadlineMs) ||
+      x.taskStartTimestamp < x.startTimestamp || x.deadlineMs < x.startTimestamp ||
+      !Array.isArray(x.tasks) || !x.tasks.length ||
+      !Number.isInteger(x.currentTaskIdx) || x.currentTaskIdx < 0 || x.currentTaskIdx > x.tasks.length ||
+      !Array.isArray(x.taskResults) || x.taskResults.length !== x.currentTaskIdx ||
+      typeof x.voiceEnabled !== 'boolean' ||
+      !x.spokenFlags || typeof x.spokenFlags !== 'object' || Array.isArray(x.spokenFlags) ||
+      Object.entries(x.spokenFlags).some(([k,v]) => !warningKeys.includes(k) || typeof v !== 'boolean')) return null;
+  if (x.status === 'running' ? x.currentTaskIdx >= x.tasks.length || x.finishedAt !== null
+      : x.currentTaskIdx !== x.tasks.length || !stamp(x.finishedAt) || x.finishedAt < x.taskStartTimestamp) return null;
+  const tasks = x.tasks.map(t => t && plainText(t.id) && plainText(t.name) && plainText(t.emoji) &&
+    typeof t.color === 'string' && /^#[0-9a-f]{6}$/i.test(t.color) && Number.isSafeInteger(t.minutes) &&
+    t.minutes >= 1 && t.minutes <= Math.floor(Number.MAX_SAFE_INTEGER/60) ?
+    {id:t.id,name:t.name,emoji:t.emoji,color:t.color,minutes:t.minutes,defaultMin:t.minutes} : null);
+  if (tasks.some(t=>!t) || new Set(tasks.map(t=>t.id)).size !== tasks.length) return null;
+  const results = x.taskResults.map((r,i) => r && r.id === tasks[i].id && r.name === tasks[i].name &&
+    r.emoji === tasks[i].emoji && r.planned === tasks[i].minutes*60 && Number.isSafeInteger(r.actual) && r.actual>=0 ?
+    {id:r.id,name:r.name,emoji:r.emoji,planned:r.planned,actual:r.actual} : null);
+  if (results.some(r=>!r)) return null;
+  return {
+    version:1,id:x.id,revision:x.revision,status:x.status,targetTime:x.targetTime,
+    startTimestamp:x.startTimestamp,taskStartTimestamp:x.taskStartTimestamp,deadlineMs:x.deadlineMs,
+    currentTaskIdx:x.currentTaskIdx,tasks,taskResults:results,voiceEnabled:x.voiceEnabled,
+    spokenFlags:{...x.spokenFlags},finishedAt:x.finishedAt,
+  };
+}
+
+function readStoredRoutine() {
+  let raw;
+  try { raw=localStorage.getItem(ACTIVE_ROUTINE_KEY); }
+  catch { return {kind:'unavailable'}; }
+  if (raw === null || raw === undefined) return {kind:'none'};
+  try {
+    const saved=validateRoutine(JSON.parse(raw));
+    return saved ? {kind:'valid',saved,raw} : {kind:'invalid',raw};
+  } catch { return {kind:'invalid',raw}; }
+}
+
+function storageNotice(text) {
+  for (const id of ['#setup-storage-notice','#routine-storage-notice','#result-storage-notice']) {
+    const el=$(id);
+    if(el) { el.textContent=text; el.hidden=!text; }
+  }
+}
+
+function routineId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return 'routine-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+}
+
+function makeSnapshot(revision) {
+  return {
+    version:1,id:state.routineId,revision,status:state.routineStatus,
+    tasks:state.tasks.map(({id,name,emoji,color,minutes})=>({id,name,emoji,color,minutes})),
+    targetTime:state.targetTime,currentTaskIdx:state.currentTaskIdx,
+    startTimestamp:state.startTimestamp,taskStartTimestamp:state.taskStartTimestamp,deadlineMs:state.deadlineMs,
+    taskResults:state.taskResults.map(r=>({...r})),voiceEnabled:state.voiceEnabled,
+    spokenFlags:{...state.spokenFlags},finishedAt:state.finishedAt
+  };
+}
+
+function ownsSavedRoutine(record=readStoredRoutine()) {
+  return record.kind === 'valid' && record.saved.id === state.routineId && record.saved.revision === state.revision;
+}
+function canContinueRoutine() {
+  if(!state.persisted)return true;
+  const record=readStoredRoutine();
+  if(record.kind==='unavailable') {
+    storageNotice('途中の記録を保存できません。画面を閉じると続きから再開できないことがあります。');
+    return true;
+  }
+  if(!ownsSavedRoutine(record)) {loseRoutineOwnership();return false;}
+  return true;
+}
+
+function persistRoutine() {
+  if (!state.routineId || !state.routineStatus) return false;
+  const record=readStoredRoutine();
+  if (record.kind === 'unavailable') {
+    storageNotice('途中の記録を保存できません。画面を閉じると続きから再開できないことがあります。');
+    return false;
+  }
+  if ((state.persisted && !ownsSavedRoutine(record)) || (!state.persisted && record.kind !== 'none')) {
+    loseRoutineOwnership();
+    return false;
+  }
+  const next=state.revision+1;
+  try {
+    const snapshot=makeSnapshot(next);
+    if (!validateRoutine(snapshot)) throw Error('invalid routine snapshot');
+    localStorage.setItem(ACTIVE_ROUTINE_KEY,JSON.stringify(snapshot));
+    state.revision=next;state.persisted=true;storageNotice('');
+    return true;
+  } catch {
+    storageNotice('途中の記録を保存できません。画面を閉じると続きから再開できないことがあります。');
+    return false;
+  }
+}
+
+function clearOwnedRoutine() {
+  if (!state.persisted || !ownsSavedRoutine()) return false;
+  try { localStorage.removeItem(ACTIVE_ROUTINE_KEY); state.persisted=false; return true; }
+  catch { storageNotice('途中の記録を消せませんでした。次の起動時に確認します。'); return false; }
+}
+
+function loseRoutineOwnership() {
+  resetRoutine();
+  loadSettings();renderTaskSettings();updateTotalMinutes();
+  showScreen('setup-screen');inspectRecovery();
+  storageNotice('ほかの画面で支度が更新されました。最新の記録から再開してください。');
+}
+
+function dateLabel(ms) {
+  const d=new Date(ms);
+  return (d.getMonth()+1)+'/'+d.getDate()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+}
+
+function showRecoveryCard() {
+  const card=$('#resume-card');
+  if (!card) return;
+  card.hidden=!recovery;
+  $('#start-btn').disabled=!!recovery;
+  if(!recovery)return;
+  const valid=recovery.kind==='valid', completed=recovery.kind==='completed_pending';
+  const s=recovery.saved;
+  $('#resume-btn').hidden=!valid&&!completed;
+  $('#resume-btn').textContent=completed?'完了記録の保存を再試行':'つづきから 🚀';
+  $('#discard-resume-btn').hidden=completed;
+  $('#discard-resume-btn').textContent=valid?'前の途中記録を取り消す':'読み込めない途中記録を取り消す';
+  $('#resume-heading').textContent=completed?'完了記録の保存待ち':valid?'前回の続きから':'途中の記録を読み込めません';
+  $('#resume-summary').textContent=completed?'前回はすべて完了しています。保存をもう一度試してください。':valid
+    ? dateLabel(s.startTimestamp)+' 開始 ／ '+s.currentTaskIdx+'/'+s.tasks.length+' できた・'+s.tasks[s.currentTaskIdx].name+'の途中'
+    : '設定や完了した記録はそのままです。';
+  $('#resume-deadline').textContent=completed?'保存を確認するまでは途中記録を残します。':valid
+    ? '家を出る時間 '+dateLabel(s.deadlineMs)+'（閉じていた時間も進みます）'
+    : '取り消すと新しく始められます。';
+}
+
+function inspectRecovery() {
+  recovery=null;
+  const read=readStoredRoutine();
+  if (read.kind==='valid' && read.saved.status==='completed') {
+    // A crash may occur after marking the session finished but before saving
+    // history (or after writing history and before clearing the checkpoint).
+    try {
+      const s=read.saved;
+      saveHistory(historyEntry(s,s.finishedAt));
+      if (readStoredRoutine().raw===read.raw) localStorage.removeItem(ACTIVE_ROUTINE_KEY);
+      storageNotice('前回の完了記録を復元しました。');
+    } catch {
+      recovery={kind:'completed_pending',raw:read.raw,saved:read.saved};
+      storageNotice('前回の完了記録を保存できません。再読み込みしてもう一度試してください。');
+    }
+  } else if(read.kind==='valid'||read.kind==='invalid') recovery=read;
+  else if(read.kind==='unavailable') storageNotice('保存機能を使えません。画面を閉じると続きから再開できません。');
+  showRecoveryCard();
+}
+
+function restoreSnapshot(s) {
+  state.routineId=s.id;state.revision=s.revision;state.persisted=true;
+  state.routineStatus='running';state.finishedAt=null;
+  state.tasks=s.tasks.map(t=>({...t}));
+  state.targetTime=s.targetTime;state.startTimestamp=s.startTimestamp;
+  state.taskStartTimestamp=s.taskStartTimestamp;state.deadlineMs=s.deadlineMs;
+  state.currentTaskIdx=s.currentTaskIdx;state.taskResults=s.taskResults.map(r=>({...r}));
+  state.voiceEnabled=s.voiceEnabled;state.spokenFlags={...s.spokenFlags};
+}
+
+function resumeSavedRoutine() {
+  const record=readStoredRoutine();
+  if (record.kind==='valid'&&record.saved.status==='completed') {inspectRecovery();return;}
+  if (record.kind!=='valid'||record.saved.status!=='running') { inspectRecovery();return; }
+  if (recovery?.raw!==record.raw) { inspectRecovery();return; }
+  restoreSnapshot(record.saved);
+  // On return, don't repeat warnings for times already passed while closed.
+  const rem=Math.floor((state.deadlineMs-Date.now())/1000);
+  for(const [key,limit] of Object.entries({w5:300,w3:180,w1:60,ot:0})) if(rem<=limit)state.spokenFlags[key]=true;
+  if (!persistRoutine() && state.routineStatus!=='running') return;
+  recovery=null;showRecoveryCard();
+  $('#sound-toggle').textContent=state.voiceEnabled?'🔊':'🔇';
+  renderTaskProgress();updateCurrentTaskDisplay();showScreen('main-screen');
+  startTimerLoop();
+  // A user can see the same task; don't replay the start announcement.
+}
+
+function discardSavedRoutine() {
+  if(!recovery||recovery.kind==='completed_pending')return;
+  if (!window.confirm('前の途中記録を取り消しますか？ 完了した記録は残ります。')) return;
+  const read=readStoredRoutine();
+  if(read.raw!==recovery.raw) {inspectRecovery();return;}
+  try { localStorage.removeItem(ACTIVE_ROUTINE_KEY); recovery=null; storageNotice(''); }
+  catch { storageNotice('取り消せませんでした。再読み込みして試してください。'); }
+  inspectRecovery();
+}
+
+function cancelRoutine() {
+  if(state.routineStatus!=='running'||!window.confirm('今回の支度を中止しますか？ 完了記録には追加しません。'))return;
+  if(!canContinueRoutine())return;
+  if(state.persisted && !clearOwnedRoutine()) return;
+  returnToSetup();
+}
+
+function startTimerLoop() {
+  if(state.timerInterval)clearInterval(state.timerInterval);
+  state.timerInterval=setInterval(updateTimerDisplay,250);updateTimerDisplay();
+}
+
+function returnToSetup() {
+  resetRoutine();loadSettings();renderTaskSettings();updateTotalMinutes();
+  showScreen('setup-screen');inspectRecovery();
 }
 
 // ===== Add new task =====
@@ -370,8 +611,11 @@ function addNewTask() {
 
 // ===== Start routine =====
 function startRoutine() {
+  if (state.routineStatus==='running') return;
+  const record=readStoredRoutine();
+  if(record.kind==='valid'||record.kind==='invalid') {inspectRecovery();return;}
   const targetInput = $('#target-time');
-  if (!targetInput.reportValidity()) return;
+  if (!targetInput.reportValidity()||!timeValue(targetInput.value)) return;
   state.targetTime = targetInput.value;
   saveSettings();
   state.currentTaskIdx = 0;
@@ -379,6 +623,7 @@ function startRoutine() {
   state.spokenFlags = {};
   state.startTimestamp = Date.now();
   state.taskStartTimestamp = state.startTimestamp;
+  state.routineId=routineId();state.revision=0;state.routineStatus='running';state.finishedAt=null;state.persisted=false;
 
   const [hh, mm] = state.targetTime.split(':').map(Number);
   const deadline = new Date(state.startTimestamp);
@@ -389,15 +634,15 @@ function startRoutine() {
     deadline.setHours(hh, mm, 0, 0);
   }
   state.deadlineMs = deadline.getTime();
+  if (!persistRoutine() && state.routineStatus!=='running') return;
+  $('#sound-toggle').textContent=state.voiceEnabled?'🔊':'🔇';
 
   renderTaskProgress();
   updateCurrentTaskDisplay();
   showScreen('main-screen');
 
   // Start timer loop
-  if (state.timerInterval) clearInterval(state.timerInterval);
-  state.timerInterval = setInterval(updateTimerDisplay, 250);
-  updateTimerDisplay();
+  startTimerLoop();
 
   // Announce first task
   speak(pickVoice('taskStart', state.tasks[0]));
@@ -481,8 +726,9 @@ function updateTimerDisplay() {
   }
 
   // Per-task elapsed
-  const taskElapsedSec = Math.floor((now - state.taskStartTimestamp) / 1000);
+  const taskElapsedSec = Math.max(0,Math.floor((now - state.taskStartTimestamp) / 1000));
   $('#task-elapsed-time').textContent = formatMS(taskElapsedSec);
+  $('#total-elapsed-time').textContent = formatMS(Math.max(0,Math.floor((now-state.startTimestamp)/1000)));
 
   // Voice warnings (overall remaining)
   checkVoiceWarnings(remainingSec);
@@ -496,25 +742,31 @@ function updateTimerGradient(c1, c2) {
 function checkVoiceWarnings(remainingSec) {
   if (remainingSec === 300 && !state.spokenFlags.w5) {
     state.spokenFlags.w5 = true;
+    if(state.routineStatus==='running'&&!persistRoutine()&&state.routineStatus!=='running')return;
     speak(pickVoice('timeWarning5'));
   }
   if (remainingSec === 180 && !state.spokenFlags.w3) {
     state.spokenFlags.w3 = true;
+    if(state.routineStatus==='running'&&!persistRoutine()&&state.routineStatus!=='running')return;
     speak(pickVoice('timeWarning3'));
   }
   if (remainingSec === 60 && !state.spokenFlags.w1) {
     state.spokenFlags.w1 = true;
+    if(state.routineStatus==='running'&&!persistRoutine()&&state.routineStatus!=='running')return;
     speak(pickVoice('timeWarning1'));
   }
   if (remainingSec === 0 && !state.spokenFlags.ot) {
     state.spokenFlags.ot = true;
+    if(state.routineStatus==='running'&&!persistRoutine()&&state.routineStatus!=='running')return;
     speak(pickVoice('overtime'));
   }
 }
 
 // ===== Complete current task =====
 function completeCurrentTask() {
-  const now = Date.now();
+  if (state.routineStatus!=='running') return;
+  if (!canContinueRoutine())return;
+  const now = Math.max(Date.now(),state.taskStartTimestamp);
   const task = state.tasks[state.currentTaskIdx];
   const actualSec = Math.floor((now - state.taskStartTimestamp) / 1000);
   const plannedSec = task.minutes * 60;
@@ -526,6 +778,16 @@ function completeCurrentTask() {
     planned: plannedSec,
     actual: actualSec,
   });
+
+  // Commit the checkpoint before animations or voice output. The final
+  // completed checkpoint is committed before history, making retry idempotent.
+  state.currentTaskIdx++;
+  if (state.currentTaskIdx >= state.tasks.length) {
+    finishRoutine(now);
+    return;
+  }
+  state.taskStartTimestamp=now;
+  if (!persistRoutine() && state.routineStatus!=='running') return;
 
   // Voice feedback
   const ratio = actualSec / plannedSec;
@@ -542,26 +804,27 @@ function completeCurrentTask() {
   setTimeout(() => btn.classList.remove('celebrate'), 500);
 
   // Mark progress dot as done
-  const dot = $(`#dot-${state.currentTaskIdx}`);
+  const dot = $(`#dot-${state.currentTaskIdx-1}`);
   if (dot) { dot.classList.remove('current'); dot.classList.add('done'); }
 
-  state.currentTaskIdx++;
-
-  if (state.currentTaskIdx >= state.tasks.length) {
-    // All done!
-    finishRoutine(now);
-  } else {
-    // Next task
-    state.taskStartTimestamp = Date.now();
-    const nextDot = $(`#dot-${state.currentTaskIdx}`);
-    if (nextDot) nextDot.classList.add('current');
-    updateCurrentTaskDisplay();
-    speak(pickVoice('taskStart', state.tasks[state.currentTaskIdx]));
-  }
+  const nextDot = $(`#dot-${state.currentTaskIdx}`);
+  if (nextDot) nextDot.classList.add('current');
+  updateCurrentTaskDisplay();
+  updateTimerDisplay();
+  speak(pickVoice('taskStart', state.tasks[state.currentTaskIdx]));
 }
 
 // ===== Finish routine =====
-function finishRoutine(now) {
+function historyEntry(s,now) {
+  return {
+    ...(s.routineId||s.id?{routineId:s.routineId||s.id}:{}),
+    date:localDateKey(new Date(now)),targetTime:s.targetTime,
+    tasks:s.taskResults,totalPlanned:s.taskResults.reduce((n,r)=>n+r.planned,0),
+    totalActual:s.taskResults.reduce((n,r)=>n+r.actual,0),onTime:now<=s.deadlineMs,
+  };
+}
+
+function finishRoutine(now=Date.now()) {
   clearInterval(state.timerInterval);
   state.timerInterval = null;
 
@@ -569,8 +832,20 @@ function finishRoutine(now) {
   const totalActual = state.taskResults.reduce((s, r) => s + r.actual, 0);
   const totalPlanned = state.taskResults.reduce((s, r) => s + r.planned, 0);
 
-  // Save stats
-  saveHistory({ date: localDateKey(new Date(now)), targetTime: state.targetTime, tasks: state.taskResults, totalPlanned, totalActual, onTime });
+  // Save the complete state first. If saving history is interrupted, the same
+  // routine id will be retried at startup without recording it twice.
+  let completedSaved=false;
+  if(state.routineId && state.currentTaskIdx===state.tasks.length) {
+    state.routineStatus='completed';state.finishedAt=now;
+    completedSaved=persistRoutine();
+    if (!completedSaved && state.routineStatus!=='completed') return;
+  }
+  try {
+    saveHistory(historyEntry(state,now));
+    if(state.routineStatus==='completed'&&state.persisted)clearOwnedRoutine();
+  } catch {
+    storageNotice(completedSaved?'完了記録を保存できません。再読み込み時に保存を再試行します。':'完了記録を保存できません。画面を閉じると今回の完了記録が失われることがあります。');
+  }
 
   // Update completion screen
   $('#result-emoji').textContent = onTime ? '🎉' : '💪';
@@ -599,7 +874,7 @@ function renderResultSummary(totalPlanned, totalActual) {
     const row = document.createElement('div');
     row.className = 'summary-row';
     row.innerHTML = `
-      <span class="sr-name">${r.emoji} ${r.name}</span>
+      <span class="sr-name">${escapeHtml(r.emoji)} ${escapeHtml(r.name)}</span>
       <span class="sr-time ${fast ? 'sr-fast' : 'sr-slow'}">${formatMS(r.actual)} / ${formatMS(r.planned)}</span>
     `;
     container.appendChild(row);
@@ -619,10 +894,12 @@ function renderResultSummary(totalPlanned, totalActual) {
 function resetRoutine() {
   clearInterval(state.timerInterval);
   state.timerInterval = null;
-  state.deadlineMs = null;
+  state.deadlineMs = null;state.startTimestamp=null;state.taskStartTimestamp=null;
+  state.routineId=null;state.revision=0;state.routineStatus=null;state.finishedAt=null;state.persisted=false;
   state.currentTaskIdx = 0;
   state.taskResults = [];
   state.spokenFlags = {};
+  if(typeof window!=='undefined')try{stopVoice();}catch{}
   // Restore default background
   if (state.theme !== 'space') {
     document.body.style.setProperty('--bg-start', '#ffecd2');
@@ -667,9 +944,9 @@ function speak(voice) {
     currentAudio = audio;
     let fellBack = false;
     const fallback = () => {
-      if (fellBack) return;
+      if (fellBack || currentAudio !== audio || !state.voiceEnabled) return;
       fellBack = true;
-      if (currentAudio === audio) currentAudio = null;
+      currentAudio = null;
       speakText(text);
     };
     audio.addEventListener('error', fallback);
@@ -726,15 +1003,18 @@ function getSuccessStreak(history) {
 
 function getHistory() {
   try {
-    return JSON.parse(localStorage.getItem('asa_history') || '[]');
+    const h=JSON.parse(localStorage.getItem('asa_history') || '[]');return Array.isArray(h)?h:[];
   } catch { return []; }
 }
 
 function saveHistory(entry) {
-  const hist = getHistory();
+  // A failed read or corrupt history is not an empty history. Refuse to overwrite it.
+  const hist = JSON.parse(localStorage.getItem('asa_history') || '[]');
+  if(!Array.isArray(hist))throw Error('invalid history');
+  if(entry.routineId && hist.some(e=>e.routineId===entry.routineId))return;
   hist.push(entry);
   if (hist.length > 30) {
-    const outcomes = getArchivedOutcomes();
+    const outcomes = new Map(JSON.parse(localStorage.getItem('asa_daily_outcomes') || '[]'));
     for (const { date, onTime } of hist.splice(0, hist.length - 30)) {
       outcomes.set(date, onTime);
     }
@@ -796,7 +1076,7 @@ function renderStats() {
   chartArea.innerHTML = chartHTML;
 
   // === Averages ===
-  const avgByTask = {};
+  const avgByTask = Object.create(null);
   state.tasks.forEach(t => avgByTask[t.id] = { sum: 0, count: 0, emoji: t.emoji, name: t.name, color: t.color });
   hist.forEach(h => {
     (h.tasks || []).forEach(tr => {
@@ -816,8 +1096,8 @@ function renderStats() {
     const pct = (avg / maxAvg) * 100;
     avgHTML += `
       <div class="avg-row">
-        <span class="avg-emoji">${a.emoji}</span>
-        <span class="avg-name">${a.name}</span>
+        <span class="avg-emoji">${escapeHtml(a.emoji)}</span>
+        <span class="avg-name">${escapeHtml(a.name)}</span>
         <div class="avg-bar-bg">
           <div class="avg-bar-fill" style="width:${pct}%;background:${a.color}"></div>
         </div>
@@ -905,7 +1185,7 @@ function loadTheme() {
 
 function setTheme(theme) {
   state.theme = theme;
-  localStorage.setItem('asa_theme', theme);
+  try { localStorage.setItem('asa_theme', theme); } catch { storageNotice('設定を保存できません。'); }
   applyTheme(theme);
 }
 

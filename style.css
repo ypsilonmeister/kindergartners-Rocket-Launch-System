@@ -1087,3 +1087,23 @@ body {
 [data-theme="space"] .timer-wrapper { position: relative; }
 
 @keyframes ringRotate { to { transform: rotate(360deg); } }
+/* Recovery is a separate choice, not an accidental reset. */
+.resume-card { border:2px solid #27ae60; }
+.resume-card p { margin:.45rem 0; line-height:1.45; font-weight:700; overflow-wrap:anywhere; }
+.resume-card .resume-deadline { font-size:.88rem; font-weight:400; }
+.resume-card button { margin-top:8px; }
+#start-btn:disabled { opacity:.45; cursor:not-allowed; }
+[hidden] { display:none!important; }
+.storage-notice { font-size:.82rem; color:#8e3c0c; background:#fff2d6; border-radius:8px; padding:8px; text-align:center; line-height:1.35; }
+.total-elapsed-area { font-size:.85rem; font-weight:700; color:#666; }
+.total-elapsed-area strong { color:#333; font-variant-numeric:tabular-nums; }
+.cancel-routine { border:0; background:transparent; color:#555; text-decoration:underline; min-height:32px; font:inherit; font-size:.8rem; cursor:pointer; }
+[data-theme="space"] .resume-card { border-color:#00ff88; }
+[data-theme="space"] .total-elapsed-area, [data-theme="space"] .cancel-routine { color:#5090b0; }
+[data-theme="space"] .total-elapsed-area strong { color:#c9ecff; }
+[data-theme="space"] .storage-notice { color:#ffdd9d; background:#382910; }
+@media (max-height:660px) {
+  .main-layout { gap:4px; padding-top:8px; padding-bottom:8px; }
+  .main-layout .timer-wrapper { width:clamp(176px,34dvh,238px); height:clamp(176px,34dvh,238px); }
+  .main-layout .btn-done { padding:13px; }
+}
