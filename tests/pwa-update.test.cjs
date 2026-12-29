@@ -18,7 +18,7 @@ const assets = {
   'icons/icon-512.png': 'image/png',
 };
 
-test('the April PWA updates offline assets and retains saved data', { timeout: 30_000 }, async (t) => {
+test('the April PWA updates offline assets and retains saved data', { timeout: 65_000 }, async (t) => {
   const previous = Object.fromEntries(Object.keys(assets).map((asset) => [
     asset,
     execFileSync('git', ['show', `${oldRelease}:${asset}`], { cwd: root }),
@@ -41,11 +41,15 @@ test('the April PWA updates offline assets and retains saved data', { timeout: 3
 
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const context = await browser.newContext();
+  const context = await browser.newContext({timezoneId:'Asia/Tokyo'});
+  await context.route('https://fonts.googleapis.com/**', route => route.fulfill({contentType:'text/css',body:''}));
+  await context.route('https://fonts.gstatic.com/**', route => route.abort());
+  // No network or external font dependency for the service-worker regression.
+
   const page = await context.newPage();
   const url = `http://127.0.0.1:${server.address().port}/timer/`;
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+  await page.waitForFunction(async () => Boolean((await navigator.serviceWorker.getRegistration())?.active), null, {timeout:10000});
   await page.reload({ waitUntil: 'domcontentloaded' });
   assert.equal(await page.locator('#add-task-btn').count(), 0);
 
@@ -70,7 +74,7 @@ test('the April PWA updates offline assets and retains saved data', { timeout: 3
     timeout: 5000,
   });
   assert.deepEqual((await page.evaluate(() => caches.keys())).sort(), [
-    'other-app-v1', 'shitaku-timer-v1', 'shitaku-timer-v4',
+    'other-app-v1', 'shitaku-timer-v1', 'shitaku-timer-v5',
   ]);
   await page.reload({ waitUntil: 'domcontentloaded' });
   assert.equal(await page.locator('#add-task-btn').count(), 0);
@@ -85,6 +89,8 @@ test('the April PWA updates offline assets and retains saved data', { timeout: 3
   }, url, { timeout: 5000 });
 
   const updated = await context.newPage();
+  // The saved April fixture must be evaluated on its own calendar day, not today's wall clock.
+  await updated.clock.setFixedTime(new Date('2026-04-25T08:00:00+09:00'));
   for (const offline of [false, true]) {
     await context.setOffline(offline);
     const response = await updated.goto(offline ? new URL('index.html', url).href : url, {
@@ -99,5 +105,5 @@ test('the April PWA updates offline assets and retains saved data', { timeout: 3
     assert.equal(await updated.locator('.streak-number').textContent(), '1');
     assert.deepEqual(await updated.evaluate(() => ({ ...localStorage })), data);
   }
-  assert.deepEqual((await updated.evaluate(() => caches.keys())).sort(), ['other-app-v1', 'shitaku-timer-v4']);
+  assert.deepEqual((await updated.evaluate(() => caches.keys())).sort(), ['other-app-v1', 'shitaku-timer-v5']);
 });

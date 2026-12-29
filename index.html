@@ -18,6 +18,15 @@
       <h1 class="app-title"><span class="title-emoji">🌅</span> 朝のしたく</h1>
       <p class="app-subtitle">時間にまにあうようにがんばろう！</p>
 
+      <section id="resume-card" class="setup-card resume-card" hidden aria-labelledby="resume-heading">
+        <h2 id="resume-heading" class="section-title">前回の続きから</h2>
+        <p id="resume-summary"></p>
+        <p id="resume-deadline" class="resume-deadline"></p>
+        <button id="resume-btn" type="button" class="btn-primary">つづきから 🚀</button>
+        <button id="discard-resume-btn" type="button" class="btn-secondary">前の途中記録を取り消す</button>
+      </section>
+      <p id="setup-storage-notice" class="storage-notice" role="status" hidden></p>
+
       <div class="theme-switcher">
         <button class="theme-btn active" data-theme="cute" id="theme-btn-cute">🌈 かわいい</button>
         <button class="theme-btn" data-theme="space" id="theme-btn-space">🚀 ミッション</button>
@@ -93,10 +102,15 @@
         <span id="task-allocated-time" class="task-allocated-time">0:00</span>
       </div>
 
+      <div class="total-elapsed-area">スタートから <strong id="total-elapsed-time">0:00</strong></div>
+      <p id="routine-storage-notice" class="storage-notice" role="status" hidden></p>
+
       <!-- Done button -->
       <button id="done-btn" class="btn-primary btn-done">
         できた！ ✅
       </button>
+
+      <button id="cancel-routine-btn" type="button" class="cancel-routine">今回の支度を中止</button>
 
       <!-- Sound toggle -->
       <button id="sound-toggle" class="sound-toggle" aria-label="おとの ON/OFF">🔊</button>
@@ -111,6 +125,7 @@
       <h1 id="result-title" class="result-title">やったね！</h1>
       <p id="result-message" class="result-message"></p>
       <div id="result-summary" class="result-summary"></div>
+      <p id="result-storage-notice" class="storage-notice" role="status" hidden></p>
       <div class="complete-actions">
         <button id="retry-btn" class="btn-primary">🔄 もう一回</button>
         <button id="go-stats-btn" class="btn-secondary">📊 記録を見る</button>
